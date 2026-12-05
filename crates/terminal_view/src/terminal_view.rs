@@ -5,7 +5,7 @@ mod terminal_path_like_target;
 pub mod terminal_scrollbar;
 
 use editor::{
-    Editor, EditorSettings, MultiBuffer, actions::SelectAll, blink_manager::BlinkManager,
+    Editor, EditorSettings, actions::SelectAll, blink_manager::BlinkManager,
     ui_scrollbar_settings_from_raw,
 };
 use gpui::{
@@ -92,10 +92,9 @@ actions!(
     [
         /// Reruns the last executed task in the terminal.
         RerunTask,
-        /// Opens the terminal output in a new untitled buffer.
+        /// Opens the selected terminal text in a new untitled buffer, or the whole
+        /// terminal output when nothing is selected.
         OpenOutputInEditor,
-        /// Opens the selected terminal text in a new untitled buffer.
-        OpenSelectionInEditor,
     ]
 );
 
@@ -577,6 +576,7 @@ impl TerminalView {
         &mut self,
         position: GpuiPoint<Pixels>,
         has_selection: bool,
+        had_selection_before_click: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -585,6 +585,7 @@ impl TerminalView {
             .upgrade()
             .and_then(|workspace| workspace.read(cx).panel::<TerminalPanel>(cx))
             .is_some_and(|terminal_panel| terminal_panel.read(cx).assistant_enabled());
+        let terminal_view = cx.entity().downgrade();
         let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
             menu.context(self.focus_handle.clone())
                 .when(self.shows_workspace_actions(), |menu| {
@@ -604,9 +605,24 @@ impl TerminalView {
                     },
                 )
                 .action("Select All", Box::new(SelectAll))
-                .action("Open Output in Editor", Box::new(OpenOutputInEditor))
-                .when(has_selection, |menu| {
-                    menu.action("Open Selection in Editor", Box::new(OpenSelectionInEditor))
+                .map(|menu| {
+                    if had_selection_before_click && has_selection {
+                        menu.action("Open Selection in Editor", Box::new(OpenOutputInEditor))
+                    } else {
+                        // Right-clicking with nothing selected selects the word under the
+                        // pointer, so dispatching the action here would export only that word.
+                        menu.entry(
+                            "Open Output in Editor",
+                            Some(Box::new(OpenOutputInEditor)),
+                            move |window, cx| {
+                                terminal_view
+                                    .update(cx, |terminal_view, cx| {
+                                        terminal_view.open_full_output_in_editor(window, cx)
+                                    })
+                                    .log_err();
+                            },
+                        )
+                    }
                 })
                 .when(
                     !self.read_only && !matches!(self.mode, TerminalMode::Embedded { .. }),
@@ -919,26 +935,23 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let content = self.terminal.read(cx).get_content();
-        self.open_text_in_editor(content, "Terminal Output", window, cx);
+        let selection_text = self.terminal.read(cx).last_content.selection_text.clone();
+        match selection_text {
+            Some(selection_text) if !selection_text.is_empty() => {
+                self.open_text_in_editor(selection_text, window, cx);
+            }
+            _ => self.open_full_output_in_editor(window, cx),
+        }
     }
 
-    fn open_selection_in_editor(
-        &mut self,
-        _: &OpenSelectionInEditor,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(content) = self.terminal.read(cx).last_content.selection_text.clone() else {
-            return;
-        };
-        self.open_text_in_editor(content, "Terminal Selection", window, cx);
+    fn open_full_output_in_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let content = self.terminal.read(cx).get_content();
+        self.open_text_in_editor(content, window, cx);
     }
 
     fn open_text_in_editor(
         &mut self,
         content: String,
-        title: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -959,12 +972,9 @@ impl TerminalView {
                 });
 
                 workspace.update_in(cx, |workspace, window, cx| {
-                    let multibuffer = cx.new(|cx| {
-                        MultiBuffer::singleton(buffer.clone(), cx).with_title(title.to_string())
-                    });
                     workspace.add_item_to_active_pane(
                         Box::new(cx.new(|cx| {
-                            Editor::for_multibuffer(multibuffer, Some(project.clone()), window, cx)
+                            Editor::for_buffer(buffer, Some(project.clone()), window, cx)
                         })),
                         None,
                         true,
@@ -1552,7 +1562,6 @@ impl Render for TerminalView {
             .on_action(cx.listener(TerminalView::scroll_to_bottom))
             .on_action(cx.listener(TerminalView::toggle_vi_mode))
             .on_action(cx.listener(TerminalView::open_output_in_editor))
-            .on_action(cx.listener(TerminalView::open_selection_in_editor))
             .on_action(cx.listener(TerminalView::show_character_palette))
             .on_action(cx.listener(TerminalView::select_all))
             .on_action(cx.listener(TerminalView::rerun_task))
@@ -1580,7 +1589,13 @@ impl Render for TerminalView {
                                 .selection_text
                                 .as_ref()
                                 .is_some_and(|text| !text.is_empty());
-                        this.deploy_context_menu(event.position, has_selection, window, cx);
+                        this.deploy_context_menu(
+                            event.position,
+                            has_selection,
+                            had_selection,
+                            window,
+                            cx,
+                        );
                         cx.notify();
                     }
                 }),
@@ -2512,7 +2527,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn open_selection_in_editor_dumps_selected_text(cx: &mut TestAppContext) {
+    async fn open_output_in_editor_prefers_selected_text(cx: &mut TestAppContext) {
         let (project, workspace, window_handle) = init_test_with_window(cx).await;
         let (_pane, terminal, _terminal_view) =
             add_display_only_terminal(&project, window_handle, true, false, cx);
@@ -2534,7 +2549,7 @@ mod tests {
         cx.run_until_parked();
 
         cx.update(|window, cx| {
-            window.dispatch_action(Box::new(OpenSelectionInEditor), cx);
+            window.dispatch_action(Box::new(OpenOutputInEditor), cx);
         });
         cx.run_until_parked();
 

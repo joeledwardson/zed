@@ -241,12 +241,12 @@ Toggle vi-style navigation in the terminal with `Ctrl+Shift+Space`. This allows 
 
 ## Open Output in Editor
 
-Two terminal context menu entries move text into a new editor buffer, where your normal keybindings and vi mode work:
+Right-click the terminal to move text into a new editor buffer, where your normal keybindings and vi mode work:
 
-- **Open Output in Editor** copies the whole terminal buffer, including scrollback.
-- **Open Selection in Editor** copies just the selected text. It only appears when something is selected.
+- With text selected, **Open Selection in Editor** copies the selection.
+- With nothing selected, **Open Output in Editor** copies the whole terminal buffer, including scrollback.
 
-Neither action has a default keybinding. To add one:
+The `terminal::OpenOutputInEditor` action has no default keybinding. When you run it from a keybinding, it opens the selection if there is one, and the whole output otherwise. To add one:
 
 ```json [keymap]
 {
